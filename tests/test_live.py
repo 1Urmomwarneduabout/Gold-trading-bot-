@@ -415,3 +415,46 @@ def test_save_state_retries_while_file_is_locked(tmp_path, monkeypatch):
     state_mod.save_state(tmp_path / "state.json", state_mod.BotState(last_bar="x"))
     assert len(calls) == 3
     assert load_state(tmp_path / "state.json").last_bar == "x"
+
+def test_mt5_ensure_connected_reattaches_after_ipc_drop():
+    calls = []
+    link = {"up": False}
+    mt5 = SimpleNamespace(
+        terminal_info=lambda: SimpleNamespace(trade_allowed=True),  # still answers while the link is broken
+        account_info=lambda: SimpleNamespace(login=42) if link["up"] else None,
+        shutdown=lambda: calls.append("shutdown"),
+        initialize=lambda **kw: (calls.append("initialize"), link.update(up=True))[0] or True,
+        last_error=lambda: (-10001, "IPC send failed"),
+    )
+    broker = MT5Broker(mt5)
+    broker.ensure_connected()
+    assert calls == ["shutdown", "initialize"]
+    broker.ensure_connected()  # healthy link: nothing to do
+    assert calls == ["shutdown", "initialize"]
+
+
+def test_run_checked_reattaches_and_retries_after_link_drop():
+    from goldbot.live import _run_checked
+
+    trader = SimpleNamespace(attempts=0)
+
+    def run_once():
+        trader.attempts += 1
+        if trader.attempts == 1:
+            raise BrokerError("account_info failed: (-10001, 'IPC send failed')")
+        return "up to date"
+
+    trader.run_once = run_once
+    reconnects = []
+    assert _run_checked(trader, lambda: reconnects.append(1)) == "up to date"
+    assert trader.attempts == 2 and len(reconnects) == 2  # once before the pass, once before the retry
+
+
+def test_run_checked_gives_up_after_one_retry():
+    from goldbot.live import _run_checked
+
+    def run_once():
+        raise BrokerError("terminal closed")
+
+    with pytest.raises(BrokerError):
+        _run_checked(SimpleNamespace(run_once=run_once), lambda: None)

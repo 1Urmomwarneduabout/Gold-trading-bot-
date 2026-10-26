@@ -57,8 +57,16 @@ class MT5Broker:
             raise BrokerError("Algo Trading is switched off in the MT5 terminal (toolbar button 'Algo Trading').")
 
     def ensure_connected(self) -> None:
-        if self.mt5.terminal_info() is None:
-            self.connect()
+        """Re-attach if the link to the terminal has dropped.
+
+        A broken IPC link (-10001 'IPC send failed') can leave terminal_info()
+        answering while other calls fail, so probe account_info() too, and shut
+        the stale link down before connecting again.
+        """
+        if self.mt5.terminal_info() is not None and self.mt5.account_info() is not None:
+            return
+        self.mt5.shutdown()
+        self.connect()
 
     def shutdown(self) -> None:
         self.mt5.shutdown()

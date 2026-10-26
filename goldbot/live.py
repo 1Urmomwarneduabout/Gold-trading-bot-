@@ -307,6 +307,22 @@ def reset_halt(broker: Broker, cfg: LiveConfig) -> str:
     return f"Halt cleared; drawdown is now measured from {equity:,.2f}."
 
 
+def _run_checked(trader: LiveTrader, reconnect=None) -> str:
+    """One pass, re-attaching to the broker first and once more if the link drops mid-pass.
+
+    Retrying is safe: run_once reconciles with the broker's positions at the start of every pass.
+    """
+    if reconnect is None:
+        return trader.run_once()
+    reconnect()
+    try:
+        return trader.run_once()
+    except BrokerError as exc:
+        log.warning("Broker link dropped (%s); re-attaching and retrying", exc)
+        reconnect()
+        return trader.run_once()
+
+
 def run_forever(trader: LiveTrader, cfg: LiveConfig, reconnect=None) -> None:
     """Run `run_once` every `poll_seconds` until stopped or a SafetyError occurs."""
     trader.notify.send(f"Started on {cfg.symbol} ({'DRY RUN' if cfg.dry_run else 'trading'}).")
@@ -314,7 +330,7 @@ def run_forever(trader: LiveTrader, cfg: LiveConfig, reconnect=None) -> None:
     last_status = None
     while True:
         try:
-            status = trader.run_once()
+            status = _run_checked(trader, reconnect)
             failures = 0
             if status != last_status:
                 log.info(status)
