@@ -29,12 +29,15 @@ def _add_config_args(p: argparse.ArgumentParser) -> None:
     s.add_argument("--fast", type=int, default=20, help="ma_cross: fast SMA length in bars (default 20)")
     s.add_argument("--slow", type=int, default=50, help="ma_cross: slow SMA length in bars (default 50)")
     s.add_argument("--cross-window", type=int, default=2, help="ma_cross: bars after a cross an entry is still taken (default 2)")
+    s.add_argument("--entry-mode", default="cross", choices=["cross", "trend"], help="ma_cross: 'cross' needs a fresh cross, 'trend' enters whenever the averages agree (default cross)")
     s.add_argument("--entry", type=int, default=55, help="breakout lookback in days (default 55)")
     s.add_argument("--exit", type=int, default=20, help="exit channel lookback in days (default 20)")
     s.add_argument("--trend", type=int, default=200, help="trend filter SMA length (default 200)")
     s.add_argument("--atr", type=int, default=20, help="ATR length (default 20)")
     s.add_argument("--stop-atr", type=float, default=2.0, help="stop distance in ATRs (default 2)")
-    s.add_argument("--long-only", action="store_true", help="disable short trades")
+    side = s.add_mutually_exclusive_group()
+    side.add_argument("--long-only", action="store_true", help="disable short trades")
+    side.add_argument("--short-only", action="store_true", help="disable long trades")
     s.add_argument("--trail-atr", type=float, default=0.0, help="trail the stop this many ATRs behind the close (default 0 = off)")
 
     c = p.add_argument_group("costs (set these from your broker)")
@@ -55,7 +58,7 @@ def _add_config_args(p: argparse.ArgumentParser) -> None:
 
 def _configs(a: argparse.Namespace) -> tuple[StrategyConfig, CostConfig, RiskConfig]:
     return (
-        StrategyConfig(a.entry, a.exit, a.trend, a.atr, a.stop_atr, not a.long_only, a.trail_atr, a.kind, a.fast, a.slow, a.cross_window),
+        StrategyConfig(a.entry, a.exit, a.trend, a.atr, a.stop_atr, not a.long_only, a.trail_atr, a.kind, a.fast, a.slow, a.cross_window, not a.short_only, a.entry_mode),
         CostConfig(a.spread, a.slippage, a.commission, a.swap_long, a.swap_short),
         RiskConfig(a.risk, a.max_leverage, a.lot_step, a.max_daily_loss, a.max_drawdown),
     )

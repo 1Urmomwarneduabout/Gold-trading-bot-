@@ -24,9 +24,11 @@ kind = "ma_cross"
 fast_ma = 20                   # in 1-hour bars
 slow_ma = 50
 cross_window = 2
+entry_mode = "cross"           # "cross" needs a fresh cross; "trend" enters whenever 20 and 50 agree with the trend
 trend_lookback = 200           # only trade in the direction of the 200-hour average; 0 = off
 atr_lookback = 20
 stop_atr = 2.0
+allow_long = true              # false = short-only
 allow_short = true
 trail_atr = 0.0
 

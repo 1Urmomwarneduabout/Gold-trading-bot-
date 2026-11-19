@@ -23,6 +23,10 @@ Rules, evaluated on each daily close and executed at the next open:
   * Optional trend filter: only trade in the direction of the
     `trend_lookback` SMA; `trend_lookback = 0` turns it off.
   * Same ATR stop and optional trailing stop as "donchian".
+  * `entry_mode = "trend"` drops the fresh-cross requirement: it enters whenever
+    the fast SMA is on the trade's side of the slow one and the trend agrees.
+
+`allow_long = False` makes either strategy short-only (mirror of `allow_short`).
 
 Lookbacks count bars of whatever timeframe the data has, not days.
 """
@@ -49,12 +53,16 @@ class StrategyConfig:
     fast_ma: int = 20  # ma_cross only
     slow_ma: int = 50  # ma_cross only
     cross_window: int = 2  # ma_cross only: bars after a cross during which an entry is still taken
+    allow_long: bool = True  # False = short-only
+    entry_mode: str = "cross"  # ma_cross only: "cross" needs a fresh cross; "trend" enters whenever fast and slow agree with the trend
 
     def __post_init__(self):
         if self.kind not in ("donchian", "ma_cross"):
             raise ValueError(f"Unknown strategy kind {self.kind!r}; use 'donchian' or 'ma_cross'")
         if self.kind == "ma_cross" and not 0 < self.fast_ma < self.slow_ma:
             raise ValueError("ma_cross needs 0 < fast_ma < slow_ma")
+        if self.entry_mode not in ("cross", "trend"):
+            raise ValueError(f"Unknown entry_mode {self.entry_mode!r}; use 'cross' or 'trend'")
 
     @property
     def warmup(self) -> int:
@@ -77,7 +85,7 @@ def compute_signals(df: pd.DataFrame, cfg: StrategyConfig) -> pd.DataFrame:
     exit_low = channel_low(df, cfg.exit_lookback)
 
     # Comparisons against NaN are False, so nothing fires during warm-up.
-    out["long_entry"] = (close > entry_high) & (close > out["trend"])
+    out["long_entry"] = (close > entry_high) & (close > out["trend"]) & cfg.allow_long
     out["short_entry"] = (close < entry_low) & (close < out["trend"]) & cfg.allow_short
     out["long_exit"] = close < exit_low
     out["short_exit"] = close > exit_high
@@ -99,7 +107,9 @@ def _ma_cross_signals(df: pd.DataFrame, cfg: StrategyConfig) -> pd.DataFrame:
         with_trend_up, with_trend_down = close > out["trend"], close < out["trend"]
     else:
         with_trend_up = with_trend_down = True
-    out["long_entry"] = recent_up & above & with_trend_up
+    if cfg.entry_mode == "trend":  # no fresh cross needed: re-enter while the averages still agree
+        recent_up = recent_down = True
+    out["long_entry"] = recent_up & above & with_trend_up & cfg.allow_long
     out["short_entry"] = recent_down & below & with_trend_down & cfg.allow_short
     out["long_exit"] = ~above & slow.notna()
     out["short_exit"] = ~below & slow.notna()

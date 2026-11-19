@@ -56,11 +56,33 @@ def test_trend_filter_blocks_counter_trend_cross():
     assert not compute_signals(hourly(closes), with_filter)["long_entry"].any()
 
 
+def test_trend_entry_mode_enters_without_fresh_cross():
+    # Same rising series as the warm-up test: "cross" never enters, "trend" enters on every bar once slow exists.
+    df = hourly(range(100, 130))
+    trend = StrategyConfig(kind="ma_cross", fast_ma=2, slow_ma=4, trend_lookback=0, atr_lookback=2, entry_mode="trend")
+    sig = compute_signals(df, trend)
+    slow = df["close"].rolling(4).mean()
+    assert sig["long_entry"].equals(slow.notna())
+    assert not sig["short_entry"].any()
+
+
+def test_allow_long_false_is_short_only():
+    df = hourly([10, 10, 10, 10, 9, 8, 9, 11, 13, 15, 17, 12, 8, 6])
+    short_only = StrategyConfig(kind="ma_cross", fast_ma=2, slow_ma=4, trend_lookback=0, atr_lookback=2, allow_long=False)
+    sig, base = compute_signals(df, short_only), compute_signals(df, CROSS)
+    assert base["long_entry"].any() and not sig["long_entry"].any()
+    assert sig["short_entry"].equals(base["short_entry"])
+    donchian = StrategyConfig(entry_lookback=3, exit_lookback=2, trend_lookback=3, atr_lookback=3, allow_long=False)
+    assert not compute_signals(hourly(BREAKOUT), donchian)["long_entry"].any()
+
+
 def test_config_rejects_bad_ma_lengths():
     with pytest.raises(ValueError):
         StrategyConfig(kind="ma_cross", fast_ma=50, slow_ma=50)
     with pytest.raises(ValueError):
         StrategyConfig(kind="breakout")
+    with pytest.raises(ValueError):
+        StrategyConfig(kind="ma_cross", entry_mode="always")
 
 
 def test_sweep_grid_skips_fast_not_below_slow():
