@@ -14,7 +14,7 @@ from dataclasses import dataclass, fields, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .broker import Account, Broker, BrokerError, Position, SymbolSpec, Tick
+from .broker import Account, Broker, BrokerError, MarketClosedError, Position, SymbolSpec, Tick
 from .notify import Notifier, ping
 from .risk import RiskConfig, RiskGuard, position_size
 from .state import BotState, OpenTrade, journal, load_state, save_state
@@ -317,10 +317,16 @@ def _run_checked(trader: LiveTrader, reconnect=None) -> str:
     reconnect()
     try:
         return trader.run_once()
+    except MarketClosedError:
+        raise  # the link is fine; reconnecting would not help
     except BrokerError as exc:
         log.warning("Broker link dropped (%s); re-attaching and retrying", exc)
         reconnect()
         return trader.run_once()
+
+
+# How often to retry while the broker says the market is closed.
+MARKET_CLOSED_POLL_SECONDS = 300
 
 
 def run_forever(trader: LiveTrader, cfg: LiveConfig, reconnect=None) -> None:
@@ -335,6 +341,7 @@ def run_forever(trader: LiveTrader, cfg: LiveConfig, reconnect=None) -> None:
         log.exception("Drawdown logging disabled: could not start trackers")
         dd_trackers = ()
     while True:
+        closed_wait = 0
         try:
             status = _run_checked(trader, reconnect)
             failures = 0
@@ -344,6 +351,18 @@ def run_forever(trader: LiveTrader, cfg: LiveConfig, reconnect=None) -> None:
             cfg.heartbeat_file.parent.mkdir(parents=True, exist_ok=True)
             cfg.heartbeat_file.write_text(f"{_now()} {status}\n")
             ping(cfg.heartbeat_url)
+        except MarketClosedError as exc:
+            # Weekends and holidays: wait quietly, no reconnect, no alert. The pass is
+            # retried as a whole, so the order goes out once the market reopens.
+            failures = 0
+            status = f"waiting: market closed ({exc})"
+            if status != last_status:
+                log.info(status)
+                last_status = status
+            cfg.heartbeat_file.parent.mkdir(parents=True, exist_ok=True)
+            cfg.heartbeat_file.write_text(f"{_now()} {status}\n")
+            ping(cfg.heartbeat_url)
+            closed_wait = max(cfg.poll_seconds, MARKET_CLOSED_POLL_SECONDS)
         except SafetyError as exc:
             trader.notify.send(f"STOPPED: {exc}", logging.ERROR)
             ping(cfg.heartbeat_url, "/fail")
@@ -363,4 +382,7 @@ def run_forever(trader: LiveTrader, cfg: LiveConfig, reconnect=None) -> None:
                 tracker.update()
             except Exception as dd_exc:
                 log.warning("Drawdown logging failed for %s: %s", tracker.state_path, dd_exc)
-        time.sleep(cfg.poll_seconds if failures == 0 else min(cfg.poll_seconds * 2 ** min(failures, 4), 900))
+        if closed_wait:
+            time.sleep(closed_wait)
+        else:
+            time.sleep(cfg.poll_seconds if failures == 0 else min(cfg.poll_seconds * 2 ** min(failures, 4), 900))

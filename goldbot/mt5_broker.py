@@ -8,12 +8,16 @@ import os
 
 import pandas as pd
 
-from .broker import Account, BrokerError, ClosedTrade, Fill, Position, SymbolSpec, Tick
+from .broker import Account, BrokerError, MarketClosedError, ClosedTrade, Fill, Position, SymbolSpec, Tick
 
 # symbol_info().filling_mode bit flags (SYMBOL_FILLING_FOK / SYMBOL_FILLING_IOC in MQL5).
 _FILLING_FOK = 1
 _FILLING_IOC = 2
 _DEAL_ENTRY_OUT = 1
+# Trade server return codes meaning "not now" rather than "something is broken".
+_RETCODE_MARKET_CLOSED = 10018
+_RETCODE_PRICE_OFF = 10021  # no quotes to process the request
+_NOT_NOW = (_RETCODE_MARKET_CLOSED, _RETCODE_PRICE_OFF)
 _ACCOUNT_TRADE_MODE_REAL = 2
 
 
@@ -157,12 +161,16 @@ class MT5Broker:
 
     def _send(self, request: dict, what: str):
         check = self.mt5.order_check(request)
+        if check is not None and check.retcode in _NOT_NOW:
+            raise MarketClosedError(f"{what} not accepted now: {check.comment}")
         if check is None or check.retcode != 0:
             detail = check.comment if check is not None else self.mt5.last_error()
             raise BrokerError(f"{what} rejected by order_check: {detail}")
         result = self.mt5.order_send(request)
         if result is None:
             raise BrokerError(f"{what} failed: {self.mt5.last_error()}")
+        if result.retcode in _NOT_NOW:
+            raise MarketClosedError(f"{what} not accepted now: retcode {result.retcode} {result.comment}")
         if result.retcode != self.mt5.TRADE_RETCODE_DONE:
             raise BrokerError(f"{what} rejected: retcode {result.retcode} {result.comment}")
         return result

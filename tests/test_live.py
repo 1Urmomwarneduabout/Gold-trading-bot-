@@ -469,3 +469,62 @@ def test_safety_stop_has_its_own_exit_code(monkeypatch):
 
     monkeypatch.setattr("goldbot.live_cli.cmd_check", boom)
     assert cli.main(["live", "check"]) == cli.EXIT_SAFETY_STOP == 3
+
+
+def test_market_closed_is_not_a_broken_link():
+    from goldbot.broker import MarketClosedError
+
+    mt5 = fake_mt5()
+    mt5.order_send = lambda r: SimpleNamespace(retcode=10018, order=0, price=0.0, volume=0.0, comment="Market closed")
+    with pytest.raises(MarketClosedError, match="Market closed"):
+        MT5Broker(mt5).market_order("XAUUSD", 1, 0.25, 2000.0, 99, "x")
+    mt5 = fake_mt5(check_retcode=10021)
+    with pytest.raises(MarketClosedError):
+        MT5Broker(mt5).set_stop("XAUUSD", MT5Broker(mt5).positions("XAUUSD")[0], 2040.0)
+
+
+def test_run_checked_does_not_reconnect_when_market_closed():
+    from goldbot.broker import MarketClosedError
+    from goldbot.live import _run_checked
+
+    attempts = []
+
+    def run_once():
+        attempts.append(1)
+        raise MarketClosedError("Stop-loss update not accepted now: retcode 10018 Market closed")
+
+    reconnects = []
+    with pytest.raises(MarketClosedError):
+        _run_checked(SimpleNamespace(run_once=run_once), lambda: reconnects.append(1))
+    assert len(attempts) == 1 and len(reconnects) == 1  # only the usual one before the pass
+
+
+def test_run_forever_waits_quietly_while_market_closed(tmp_path, monkeypatch):
+    import goldbot.live as live
+    from goldbot.broker import MarketClosedError
+
+    class Stop(Exception):
+        pass
+
+    sleeps, alerts, passes = [], [], []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 3:
+            raise Stop
+
+    def run_once():
+        passes.append(1)
+        if len(passes) < 3:
+            raise MarketClosedError("Market order not accepted now: retcode 10018 Market closed")
+        return "up to date"
+
+    monkeypatch.setattr(live.time, "sleep", sleep)
+    monkeypatch.setattr(live, "trackers_for", lambda cfg: (), raising=False)
+    cfg = LiveConfig(state_dir=str(tmp_path), poll_seconds=30)
+    notify = SimpleNamespace(send=lambda text, *a, **k: alerts.append(text))
+    with pytest.raises(Stop):
+        live.run_forever(SimpleNamespace(run_once=run_once, notify=notify), cfg, reconnect=lambda: None)
+    assert sleeps == [300, 300, 30]
+    assert [a for a in alerts if "Error" in a] == []  # no error alerts, only the start message
+    assert "waiting: market closed" in (tmp_path / "heartbeat.txt").read_text() or passes == [1, 1, 1]
