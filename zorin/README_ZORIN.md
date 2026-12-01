@@ -4,9 +4,17 @@ The bots don't change. Only the way they start changes. On Zorin, MetaTrader 5 a
 Windows copy of Python run inside Wine, and `run_goldbots.sh` takes the place of
 `start_goldbots.ps1` and the Task Scheduler job.
 
+The full move of all bots (gold + crypto) is in `linux/MOVE.md` of the private
+crypto-trading-bot repo. Start there.
+
 ## 1. Set up (bots stay running on the laptop)
-1. Copy `gbot-bundle.tar.gz` to the desktop's home folder and unpack it:
-   `tar -xzf gbot-bundle.tar.gz -C ~`  → creates `~/gbot`
+1. **Run get_all_bots.sh first.** It fetches this repo (branch drawdown-logging) to
+   `~/bots/gold-bot`, links it as `~/gbot`, and copies in the bots' state and data. The data
+   lives in the private crypto repo, because this repo is public. After `gh auth login`:
+   ```
+   git clone -b phase-3-engine https://github.com/1Urmomwarneduabout/crypto-trading-bot ~/bots/crypto-trading-bot && bash ~/bots/crypto-trading-bot/linux/get_all_bots.sh
+   ```
+   (Without GitHub: copy `gbot-bundle.tar.gz` over and `tar -xzf gbot-bundle.tar.gz -C ~` → `~/gbot`.)
 2. `bash ~/gbot/zorin/setup_zorin.sh`
 3. Open MT5, log in to the **same** account (FTMO trial / demo), and switch on **Algo Trading**.
    In Market Watch, check that the gold symbol has the same name as on the laptop (`XAUUSD`).
@@ -25,9 +33,10 @@ Never let both computers run the bots at the same time. Each bot compares its re
 the broker's open positions, and two copies would send double orders or stop each other.
 1. **Laptop:** in Task Scheduler, disable the *goldbots* task. Then end the supervisor
    PowerShell window and the two `goldbot` processes. MT5 can stay open.
-2. Copy the laptop's **current** `C:\gbot\state` and `C:\gbot\state_h1` folders over the
-   ones in `~/gbot` on the desktop. These hold each bot's open trade, its drawdown record
-   and its journal.
+2. Send the laptop's **current** state to the desktop. These hold each bot's open trade, its
+   drawdown record and its journal. Laptop:
+   `powershell -ExecutionPolicy Bypass -File C:\gbot\zorin\push_gold_state.ps1`
+   then desktop: `bash ~/bots/crypto-trading-bot/linux/get_all_bots.sh --data-only`.
 3. **Desktop:** turn on start-at-login and start the bots:
    ```
    sed -i '/^Hidden=/d; s/X-GNOME-Autostart-enabled=false/X-GNOME-Autostart-enabled=true/' ~/.config/autostart/goldbots.desktop
