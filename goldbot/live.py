@@ -328,6 +328,12 @@ def run_forever(trader: LiveTrader, cfg: LiveConfig, reconnect=None) -> None:
     trader.notify.send(f"Started on {cfg.symbol} ({'DRY RUN' if cfg.dry_run else 'trading'}).")
     failures = 0
     last_status = None
+    try:  # drawdown logging only; it never affects trading
+        from .drawdown_log import trackers_for
+        dd_trackers = trackers_for(cfg)
+    except Exception:
+        log.exception("Drawdown logging disabled: could not start trackers")
+        dd_trackers = ()
     while True:
         try:
             status = _run_checked(trader, reconnect)
@@ -352,4 +358,9 @@ def run_forever(trader: LiveTrader, cfg: LiveConfig, reconnect=None) -> None:
                     reconnect()
                 except Exception as reconnect_exc:
                     log.warning("Reconnect failed: %s", reconnect_exc)
+        for tracker in dd_trackers:  # end of the check cycle, before the sleep
+            try:
+                tracker.update()
+            except Exception as dd_exc:
+                log.warning("Drawdown logging failed for %s: %s", tracker.state_path, dd_exc)
         time.sleep(cfg.poll_seconds if failures == 0 else min(cfg.poll_seconds * 2 ** min(failures, 4), 900))
