@@ -1,0 +1,30 @@
+# Template: zorin/install_services.sh fills in @BOT_DIR@ and installs this as a
+# systemd *user* service. Don't copy it by hand.
+#
+# One gold bot per config file: goldbot@live.service runs live.toml (daily bot),
+# goldbot@live_h1.service runs live_h1.toml (H1 bot). Takes the place of the
+# loop in run_goldbots.sh. Output goes to journald and, as before, to the bot's
+# state folder (state/goldbot.log, state_h1/goldbot.log).
+
+[Unit]
+Description=Gold bot %i.toml (Windows Python under Wine)
+Documentation=file://@BOT_DIR@/zorin/README_ZORIN.md
+# The bots share MT5's Wine session: start after it, and restart with it.
+Requires=goldbot-mt5.service
+After=goldbot-mt5.service
+PartOf=goldbot-mt5.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=@BOT_DIR@
+ExecStart="@BOT_DIR@/zorin/run_bot.sh" %i.toml
+Restart=on-failure
+RestartSec=60
+# Exit code 3 is a safety stop (a real-money account while allow_live is false,
+# or a position the bot can't explain). A restart can't fix that and would only
+# repeat the alert every minute: a person must look. See zorin/doctor.sh.
+RestartPreventExitStatus=3
+
+[Install]
+WantedBy=default.target

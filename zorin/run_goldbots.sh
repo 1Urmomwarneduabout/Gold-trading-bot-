@@ -13,6 +13,7 @@ PY_EXE="$WINEPREFIX/drive_c/Python311/python.exe"
 LOG="$BOT_DIR/supervisor.log"
 
 # Telegram token etc. (Wine passes these through to the Windows Python)
+# shellcheck source=/dev/null
 if [ -f "$BOT_DIR/.env" ]; then set -a; . "$BOT_DIR/.env"; set +a; fi
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; }

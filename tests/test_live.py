@@ -458,3 +458,14 @@ def test_run_checked_gives_up_after_one_retry():
 
     with pytest.raises(BrokerError):
         _run_checked(SimpleNamespace(run_once=run_once), lambda: None)
+
+
+def test_safety_stop_has_its_own_exit_code(monkeypatch):
+    # zorin/systemd/goldbot@.service relies on this: RestartPreventExitStatus=3.
+    from goldbot import cli
+
+    def boom(_args):
+        raise SafetyError("real-money account and allow_live is false")
+
+    monkeypatch.setattr("goldbot.live_cli.cmd_check", boom)
+    assert cli.main(["live", "check"]) == cli.EXIT_SAFETY_STOP == 3

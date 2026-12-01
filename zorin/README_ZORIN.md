@@ -37,12 +37,40 @@ the broker's open positions, and two copies would send double orders or stop eac
    drawdown record and its journal. Laptop:
    `powershell -ExecutionPolicy Bypass -File C:\gbot\zorin\push_gold_state.ps1`
    then desktop: `bash ~/bots/crypto-trading-bot/linux/get_all_bots.sh --data-only`.
-3. **Desktop:** turn on start-at-login and start the bots:
+3. **Desktop:** start MT5 and both bots as services, and have them start at every login:
    ```
-   sed -i '/^Hidden=/d; s/X-GNOME-Autostart-enabled=false/X-GNOME-Autostart-enabled=true/' ~/.config/autostart/goldbots.desktop
-   ~/gbot/zorin/run_goldbots.sh &
+   bash ~/gbot/zorin/install_services.sh --go-live
    ```
-4. Watch `~/gbot/supervisor.log` and Telegram for the first check-in.
+4. About two minutes later: `bash ~/gbot/zorin/doctor.sh`. Then watch Telegram for the first check-in.
+
+## Running them: systemd services
+
+`install_services.sh` sets up three systemd user services in place of the
+`run_goldbots.sh` loop. It also switches the loop's autostart entry off, so the
+two never both start bots.
+
+| Service | What it runs |
+|---|---|
+| `goldbot-mt5` | MetaTrader 5 in `~/.mt5`. Restarts if it closes. The bots wait for it and restart with it. |
+| `goldbot@live` | the daily bot (`live.toml`) |
+| `goldbot@live_h1` | the H1 bot (`live_h1.toml`, only if that file exists) |
+
+A bot that crashes restarts a minute later. A **safety stop** stays stopped
+(exit code 3, for example a real-money account while `allow_live` is false).
+Restarting can't fix that, and you'd get the same alert every minute.
+
+| What | Command |
+|---|---|
+| Health check (services, duplicate copies, heartbeats, kill switches, logs) | `bash ~/gbot/zorin/doctor.sh` |
+| Same, plus a read-only `live check` of each bot | `bash ~/gbot/zorin/doctor.sh --check` |
+| Follow a bot's log | `journalctl --user -fu goldbot@live` or `tail -F ~/gbot/state/goldbot.log` |
+| Restart one bot | `systemctl --user restart goldbot@live_h1` |
+| Stop everything, and don't start at login | `bash ~/gbot/zorin/install_services.sh --stop` |
+| Remove the services | `bash ~/gbot/zorin/install_services.sh --uninstall` |
+
+`install_services.sh` refuses to run while the `run_goldbots.sh` loop is
+running. `doctor.sh` flags it if both are running. To go back to the loop, run
+`install_services.sh --stop` first.
 
 ## Coming back after a power cut
 * Zorin Settings → Users → turn on **Automatic Login**. MT5 needs a desktop session to run.

@@ -1,0 +1,24 @@
+# Template: zorin/install_services.sh fills in @BOT_DIR@ and installs this as a
+# systemd *user* service. Don't copy it by hand.
+#
+# MetaTrader 5 under Wine (prefix ~/.mt5). The bots attach to this terminal, so
+# it starts first and the bot services wait for it. MT5 is a desktop program:
+# like the laptop's task, it runs while you are logged in (Automatic Login).
+
+[Unit]
+Description=MetaTrader 5 for the gold bots (Wine, ~/.mt5)
+Documentation=file://@BOT_DIR@/zorin/README_ZORIN.md
+After=graphical-session.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart="@BOT_DIR@/zorin/run_mt5.sh"
+# Give MT5 time to log in and sync before the bots (ordered after this unit) connect.
+ExecStartPost=/bin/sleep 90
+TimeoutStartSec=180
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target
