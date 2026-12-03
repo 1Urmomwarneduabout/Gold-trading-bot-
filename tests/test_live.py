@@ -54,7 +54,7 @@ class FakeBroker:
     def symbol_spec(self, symbol):
         return SPEC
 
-    def current_bar_open(self, symbol):
+    def current_bar_open(self, symbol, timeframe="D1"):
         return self.bars.index[-1] + pd.offsets.BDay()
 
     def tick(self, symbol):
@@ -62,7 +62,7 @@ class FakeBroker:
         now = self.current_bar_open(symbol) + pd.Timedelta(minutes=self.minutes_since_open)
         return Tick(time=now, bid=mid - self.spread / 2, ask=mid + self.spread / 2)
 
-    def daily_bars(self, symbol, count):
+    def price_bars(self, symbol, count, timeframe="D1"):
         return self.bars.iloc[-count:]
 
     def positions(self, symbol):
@@ -96,7 +96,7 @@ class RecordingNotifier(Notifier):
         super().__init__()
         self.messages = []
 
-    def send(self, text, level=20):
+    def send(self, text, level=20, sound=None):
         self.messages.append(text)
 
 
@@ -338,3 +338,123 @@ def test_mt5_rejected_order_raises():
 
 def test_mt5_demo_account_detected():
     assert MT5Broker(fake_mt5()).account().is_real is False
+
+
+# --- trailing stop ------------------------------------------------------------------
+
+
+def make_trailing(tmp_path, broker, trail_atr=1.0, **cfg):
+    live = LiveConfig(state_dir=str(tmp_path / "state"), **cfg)
+    return LiveTrader(broker, live, replace(SMALL, trail_atr=trail_atr), RiskConfig(), RecordingNotifier())
+
+
+def test_trailing_stop_ratchets_server_stop(tmp_path):
+    broker = entry_broker()
+    trader = make_trailing(tmp_path, broker)
+    trader.run_once()
+    entry_sl = broker.orders[0]["sl"]
+    for _ in range(3):  # bars 7..9 keep rallying
+        broker.next_bar()
+        assert "trailed stop" in trader.run_once()
+    sls = [sl for _, sl in broker.stops]
+    assert len(sls) == 3 and entry_sl < sls[0] < sls[1] < sls[2]
+    assert broker.open_positions[0].sl == sls[-1]
+    assert load_state(trader.cfg.state_file).position.sl == sls[-1]
+    assert "trail_stop" in trader.cfg.journal_file.read_text()
+
+
+def test_trailing_stop_never_loosens(tmp_path):
+    broker = entry_broker()
+    trader = make_trailing(tmp_path, broker)
+    trader.run_once()
+    broker.next_bar()
+    trader.run_once()
+    tightened = load_state(trader.cfg.state_file).position.sl
+    trader.strategy = replace(trader.strategy, trail_atr=50.0)  # would put the stop far below
+    broker.next_bar()
+    trader.run_once()
+    assert load_state(trader.cfg.state_file).position.sl == tightened
+    assert len(broker.stops) == 1
+
+
+def test_trailing_off_leaves_stop_alone(tmp_path):
+    broker = entry_broker()
+    trader = make(tmp_path, broker)
+    trader.run_once()
+    for _ in range(3):
+        broker.next_bar()
+        trader.run_once()
+    assert broker.stops == []
+
+
+def test_trailing_dry_run_sends_nothing(tmp_path):
+    broker = entry_broker()
+    trader = make_trailing(tmp_path, broker)
+    trader.run_once()
+    trader.cfg = replace(trader.cfg, dry_run=True)
+    broker.next_bar()
+    assert "DRY RUN: would trail" in trader.run_once()
+    assert broker.stops == []
+
+
+def test_save_state_retries_while_file_is_locked(tmp_path, monkeypatch):
+    import os
+
+    from goldbot import state as state_mod
+
+    real_replace, calls = os.replace, []
+
+    def flaky_replace(src, dst):
+        calls.append(1)
+        if len(calls) < 3:
+            raise PermissionError("locked by another program")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(state_mod.os, "replace", flaky_replace)
+    monkeypatch.setattr(state_mod.time, "sleep", lambda s: None)
+    state_mod.save_state(tmp_path / "state.json", state_mod.BotState(last_bar="x"))
+    assert len(calls) == 3
+    assert load_state(tmp_path / "state.json").last_bar == "x"
+
+def test_mt5_ensure_connected_reattaches_after_ipc_drop():
+    calls = []
+    link = {"up": False}
+    mt5 = SimpleNamespace(
+        terminal_info=lambda: SimpleNamespace(trade_allowed=True),  # still answers while the link is broken
+        account_info=lambda: SimpleNamespace(login=42) if link["up"] else None,
+        shutdown=lambda: calls.append("shutdown"),
+        initialize=lambda **kw: (calls.append("initialize"), link.update(up=True))[0] or True,
+        last_error=lambda: (-10001, "IPC send failed"),
+    )
+    broker = MT5Broker(mt5)
+    broker.ensure_connected()
+    assert calls == ["shutdown", "initialize"]
+    broker.ensure_connected()  # healthy link: nothing to do
+    assert calls == ["shutdown", "initialize"]
+
+
+def test_run_checked_reattaches_and_retries_after_link_drop():
+    from goldbot.live import _run_checked
+
+    trader = SimpleNamespace(attempts=0)
+
+    def run_once():
+        trader.attempts += 1
+        if trader.attempts == 1:
+            raise BrokerError("account_info failed: (-10001, 'IPC send failed')")
+        return "up to date"
+
+    trader.run_once = run_once
+    reconnects = []
+    assert _run_checked(trader, lambda: reconnects.append(1)) == "up to date"
+    assert trader.attempts == 2 and len(reconnects) == 2  # once before the pass, once before the retry
+
+
+def test_run_checked_gives_up_after_one_retry():
+    from goldbot.live import _run_checked
+
+    def run_once():
+        raise BrokerError("terminal closed")
+
+    with pytest.raises(BrokerError):
+        _run_checked(SimpleNamespace(run_once=run_once), lambda: None)

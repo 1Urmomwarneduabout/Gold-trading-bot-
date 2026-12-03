@@ -1,6 +1,6 @@
 """The live/paper trading loop.
 
-Once per completed daily bar, the bot runs the same `compute_signals`,
+Once per completed bar (daily by default, or H4/H1), the bot runs the same `compute_signals`,
 `decide` and `position_size` code as the backtester. Every position carries
 a stop-loss held on the broker's server, so it is protected even if this
 program or the VPS goes down.
@@ -18,7 +18,7 @@ from .broker import Account, Broker, BrokerError, Position, SymbolSpec, Tick
 from .notify import Notifier, ping
 from .risk import RiskConfig, RiskGuard, position_size
 from .state import BotState, OpenTrade, journal, load_state, save_state
-from .strategy import StrategyConfig, compute_signals, decide
+from .strategy import StrategyConfig, compute_signals, decide, trailed_stop
 
 log = logging.getLogger("goldbot")
 
@@ -31,6 +31,7 @@ class SafetyError(RuntimeError):
 class LiveConfig:
     symbol: str = "XAUUSD"
     magic: int = 7861001  # tags this bot's orders so it ignores your manual trades
+    timeframe: str = "D1"  # bar size the strategy runs on: D1, H4 or H1
     history_bars: int = 400
     wait_after_open_minutes: int = 60  # spreads are widest right after the daily rollover
     max_spread: float = 1.0  # USD per oz; don't trade while the spread is wider
@@ -122,11 +123,11 @@ class LiveTrader:
             save_state(cfg.state_file, state)
             return f"halted: {state.halt_reason}. Run 'goldbot live reset-halt' after reviewing."
 
-        bars = broker.daily_bars(cfg.symbol, cfg.history_bars)
+        bars = broker.price_bars(cfg.symbol, cfg.history_bars, cfg.timeframe)
         if len(bars) < self.strategy.warmup:
             raise BrokerError(
-                f"Only {len(bars)} daily bars available, need {self.strategy.warmup}. "
-                "Scroll the D1 chart back or raise 'Max bars in chart' in MT5 options."
+                f"Only {len(bars)} {cfg.timeframe} bars available, need {self.strategy.warmup}. "
+                f"Scroll the {cfg.timeframe} chart back or raise 'Max bars in chart' in MT5 options."
             )
         bar = bars.index[-1].isoformat()
         if state.last_bar == bar:
@@ -134,7 +135,7 @@ class LiveTrader:
             return "up to date"
 
         tick = broker.tick(cfg.symbol)
-        since_open = tick.time - broker.current_bar_open(cfg.symbol)
+        since_open = tick.time - broker.current_bar_open(cfg.symbol, cfg.timeframe)
         if since_open < timedelta(minutes=cfg.wait_after_open_minutes):
             save_state(cfg.state_file, state)
             return f"new bar {bar}: waiting {cfg.wait_after_open_minutes} min after the open for spreads to settle"
@@ -162,14 +163,30 @@ class LiveTrader:
         else:
             outcome = self._enter(state, action.side, float(signal["atr"]), spec, tick, account, bar)
 
+        if position is not None and state.position is not None and (action is None or action.kind != "exit"):
+            trail = self._trail(state, position, float(bars["close"].iloc[-1]), float(signal["atr"]), spec, tick)
+            if trail:
+                outcome = f"{outcome}; {trail}"
+
         state.last_bar = bar
-        state.day_start_equity = account.equity
+        # The daily loss limit compares against equity at the first decision of the previous
+        # trading day; with daily bars that is simply the previous decision.
+        trading_day = bars.index[-1].date().isoformat()
+        if state.trading_day != trading_day:
+            state.day_start_equity = account.equity
+            state.trading_day = trading_day
         save_state(cfg.state_file, state)
         held = f"{'long' if state.position.side == 1 else 'short'} {state.position.volume} lots" if state.position else "flat"
-        self.notify.send(
-            f"Daily check {bar[:10]}: {outcome}. Position: {held}. Equity {account.equity:,.2f} {account.currency}. "
+        daily = cfg.timeframe == "D1"
+        summary = (
+            f"{'Daily' if daily else cfg.timeframe} check {bar[:10] if daily else bar[:16]}: {outcome}. Position: {held}. "
+            f"Equity {account.equity:,.2f} {account.currency}. "
             f"Close {bars['close'].iloc[-1]:.2f}, trend SMA {signal['trend']:.2f}, ATR {signal['atr']:.2f}."
         )
+        if daily or action is not None:
+            self.notify.send(summary)
+        else:  # intraday bots log quiet bars instead of sending an alert every hour
+            log.info(summary)
         return outcome
 
     # --- helpers ----------------------------------------------------------------
@@ -203,7 +220,7 @@ class LiveTrader:
                 note, price = "no deal history found", ""
             journal(cfg.journal_file, time=_now(), event="closed_by_broker", side=state.position.side,
                     lots=state.position.volume, price=price, sl=state.position.sl, equity=account.equity, note=note)
-            self.notify.send(f"Position {state.position.ticket} was closed on the broker side (stop-loss hit?): {note}.")
+            self.notify.send(f"Position {state.position.ticket} was closed on the broker side (stop-loss hit?): {note}.", sound=True)
             state.position = None
             return None
         position = ours[0]
@@ -212,7 +229,7 @@ class LiveTrader:
             return None
         if position.sl == 0:
             self.broker.set_stop(cfg.symbol, position, state.position.sl)
-            self.notify.send(f"Position {position.ticket} had no stop-loss on the server; restored it at {state.position.sl}.", logging.WARNING)
+            self.notify.send(f"Position {position.ticket} had no stop-loss on the server; restored it at {state.position.sl}.", logging.WARNING, sound=True)
         return position
 
     def _enter(self, state: BotState, side: int, atr: float, spec: SymbolSpec, tick: Tick, account: Account, bar: str) -> str:
@@ -244,6 +261,26 @@ class LiveTrader:
         state.position = OpenTrade(ticket=ticket, side=side, volume=fill.volume, entry_price=fill.price, sl=sl, opened_at=_now(), signal_bar=bar)
         journal(cfg.journal_file, time=_now(), event="entry", side=side, lots=fill.volume, price=fill.price, sl=sl, equity=account.equity, note=bar)
         msg = f"opened {word} {fill.volume} lots at {fill.price:.2f}, stop {sl:.2f} (risk about {fill.volume * spec.contract_size * stop_distance:,.0f})"
+        self.notify.send(msg, sound=True)
+        return msg
+
+    def _trail(self, state: BotState, position: Position, close: float, atr: float, spec: SymbolSpec, tick: Tick) -> str:
+        """Tighten the server-side stop per the trailing rule. Returns a note, or "" if unchanged."""
+        cfg, trade = self.cfg, state.position
+        sl = round(trailed_stop(trade.side, trade.sl, close, atr, self.strategy.trail_atr), spec.digits)
+        if (sl - trade.sl) * trade.side < spec.point:  # not tighter by at least one point
+            return ""
+        price = tick.bid if trade.side == 1 else tick.ask
+        if (price - sl) * trade.side < spec.stops_level * spec.point:
+            log.warning("Trailing stop %.2f is inside the broker's minimum distance from %.2f; keeping %.2f", sl, price, trade.sl)
+            return ""
+        if cfg.dry_run:
+            journal(cfg.journal_file, time=_now(), event="dry_run_trail", side=trade.side, lots=trade.volume, price=price, sl=sl, note=f"from {trade.sl:.2f}")
+            return f"DRY RUN: would trail stop {trade.sl:.2f} -> {sl:.2f}"
+        self.broker.set_stop(cfg.symbol, position, sl)
+        journal(cfg.journal_file, time=_now(), event="trail_stop", side=trade.side, lots=trade.volume, price=price, sl=sl, note=f"from {trade.sl:.2f}")
+        msg = f"trailed stop {trade.sl:.2f} -> {sl:.2f}"
+        trade.sl = sl
         self.notify.send(msg)
         return msg
 
@@ -257,7 +294,7 @@ class LiveTrader:
                 price=fill.price, sl=position.sl, equity=account.equity, note=f"entry {position.price_open:.2f}")
         state.position = None
         msg = f"closed position {position.ticket} at {fill.price:.2f} ({reason}); open profit before close was {position.profit:,.2f}"
-        self.notify.send(msg)
+        self.notify.send(msg, sound=True)
         return msg
 
 
@@ -270,14 +307,36 @@ def reset_halt(broker: Broker, cfg: LiveConfig) -> str:
     return f"Halt cleared; drawdown is now measured from {equity:,.2f}."
 
 
+def _run_checked(trader: LiveTrader, reconnect=None) -> str:
+    """One pass, re-attaching to the broker first and once more if the link drops mid-pass.
+
+    Retrying is safe: run_once reconciles with the broker's positions at the start of every pass.
+    """
+    if reconnect is None:
+        return trader.run_once()
+    reconnect()
+    try:
+        return trader.run_once()
+    except BrokerError as exc:
+        log.warning("Broker link dropped (%s); re-attaching and retrying", exc)
+        reconnect()
+        return trader.run_once()
+
+
 def run_forever(trader: LiveTrader, cfg: LiveConfig, reconnect=None) -> None:
     """Run `run_once` every `poll_seconds` until stopped or a SafetyError occurs."""
     trader.notify.send(f"Started on {cfg.symbol} ({'DRY RUN' if cfg.dry_run else 'trading'}).")
     failures = 0
     last_status = None
+    try:  # drawdown logging only; it never affects trading
+        from .drawdown_log import trackers_for
+        dd_trackers = trackers_for(cfg)
+    except Exception:
+        log.exception("Drawdown logging disabled: could not start trackers")
+        dd_trackers = ()
     while True:
         try:
-            status = trader.run_once()
+            status = _run_checked(trader, reconnect)
             failures = 0
             if status != last_status:
                 log.info(status)
@@ -299,4 +358,9 @@ def run_forever(trader: LiveTrader, cfg: LiveConfig, reconnect=None) -> None:
                     reconnect()
                 except Exception as reconnect_exc:
                     log.warning("Reconnect failed: %s", reconnect_exc)
+        for tracker in dd_trackers:  # end of the check cycle, before the sleep
+            try:
+                tracker.update()
+            except Exception as dd_exc:
+                log.warning("Drawdown logging failed for %s: %s", tracker.state_path, dd_exc)
         time.sleep(cfg.poll_seconds if failures == 0 else min(cfg.poll_seconds * 2 ** min(failures, 4), 900))
