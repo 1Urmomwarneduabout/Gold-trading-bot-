@@ -212,11 +212,19 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+EXIT_SAFETY_STOP = 3
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         args.func(args)
-    except (BrokerError, SafetyError) as exc:
+    except SafetyError as exc:
+        # A distinct exit code, so a service manager can tell "a person must look
+        # at this" apart from a crash it should restart (see zorin/systemd).
+        print(f"Error: {exc}", file=sys.stderr)
+        return EXIT_SAFETY_STOP
+    except BrokerError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     return 0

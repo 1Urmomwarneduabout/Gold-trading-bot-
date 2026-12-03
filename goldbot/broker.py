@@ -10,6 +10,14 @@ class BrokerError(RuntimeError):
     """The broker refused a request or the connection failed."""
 
 
+class MarketClosedError(BrokerError):
+    """The broker isn't taking orders right now (market closed, no quotes).
+
+    The connection is fine, so the live loop waits and retries quietly instead
+    of reconnecting and raising alerts.
+    """
+
+
 @dataclass(frozen=True)
 class Account:
     login: int

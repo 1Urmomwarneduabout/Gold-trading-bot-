@@ -18,3 +18,9 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: pytest -q
       - run: goldbot backtest synthetic --out /tmp/results
+
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck --version && shellcheck -x zorin/*.sh
