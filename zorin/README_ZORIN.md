@@ -44,6 +44,15 @@ the broker's open positions, and two copies would send double orders or stop eac
    ```
 4. Watch `~/gbot/supervisor.log` and Telegram for the first check-in.
 
+## Daily agents job (advice only)
+The weekday 4 PM TradingAgents run is set up separately and runs on native Linux Python.
+1. **Desktop:** `bash ~/gbot/zorin/setup_agents.sh`, then put a working Anthropic key in
+   `~/gbot/.env.agents` (Telegram settings are read from `~/gbot/.env`).
+2. **At cutover, laptop:** `schtasks /Change /TN goldbot-agents /Disable` (admin PowerShell).
+3. **At cutover, desktop:** `systemctl --user enable --now goldbot-agents.timer`
+4. Check: `systemctl --user list-timers goldbot-agents.timer` and
+   `tail ~/gbot/results/agents/agents.log`.
+
 ## Coming back after a power cut
 * Zorin Settings → Users → turn on **Automatic Login**. MT5 needs a desktop session to run.
 * BIOS → set **Restore on AC power loss** to *Power On*.
